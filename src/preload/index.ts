@@ -3,10 +3,26 @@ import type { IpcRendererEvent } from 'electron';
 import { contextBridge, ipcRenderer } from 'electron';
 
 import type { AppUpdateState } from '../shared/appUpdate';
+import {
+  NATIVE_MENU_CHANNELS,
+  type NativeMenuCommand,
+  type NativeMenuState
+} from '../shared/nativeMenu';
 import type { WebdavConfig, WebdavResult } from '../shared/webdav';
+
+// Keep scope IDs monotonic across renderer hot reloads until the document reloads.
+let nextLyricControlsScope = 0;
 
 // Custom APIs for renderer
 const api = {
+  setNativeMenuState: (state: NativeMenuState): void => {
+    ipcRenderer.send(NATIVE_MENU_CHANNELS.state, state);
+  },
+  onNativeMenuCommand: (callback: (command: NativeMenuCommand) => void): (() => void) => {
+    const listener = (_event: IpcRendererEvent, command: NativeMenuCommand) => callback(command);
+    ipcRenderer.on(NATIVE_MENU_CHANNELS.command, listener);
+    return () => ipcRenderer.removeListener(NATIVE_MENU_CHANNELS.command, listener);
+  },
   minimize: () => ipcRenderer.send('minimize-window'),
   maximize: () => ipcRenderer.send('maximize-window'),
   isMaximized: () => ipcRenderer.invoke('is-window-maximized') as Promise<boolean>,
@@ -22,6 +38,16 @@ const api = {
     ipcRenderer.on('window-fullscreen-state', listener);
     return () => ipcRenderer.removeListener('window-fullscreen-state', listener);
   },
+  beginLyricWindowControls: (showButtons: boolean): number => {
+    const scopeId = ++nextLyricControlsScope;
+    ipcRenderer.send('lyric-window-controls', scopeId, 'enter', showButtons);
+    return scopeId;
+  },
+  setLyricWindowControls: (
+    scopeId: number,
+    action: 'update' | 'leave',
+    showButtons: boolean
+  ): void => ipcRenderer.send('lyric-window-controls', scopeId, action, showButtons),
   close: () => ipcRenderer.send('close-window'),
   quitApp: () => ipcRenderer.send('quit-app'),
   dragStart: (data) => ipcRenderer.send('drag-start', data),

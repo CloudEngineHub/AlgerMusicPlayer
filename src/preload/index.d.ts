@@ -1,9 +1,12 @@
 import { ElectronAPI } from '@electron-toolkit/preload';
 
 import type { AppUpdateState } from '../shared/appUpdate';
+import type { NativeMenuCommand, NativeMenuState } from '../shared/nativeMenu';
 import type { WebdavConfig, WebdavResult } from '../shared/webdav';
 
 interface API {
+  setNativeMenuState: (state: NativeMenuState) => void;
+  onNativeMenuCommand: (callback: (command: NativeMenuCommand) => void) => () => void;
   minimize: () => void;
   maximize: () => void;
   isMaximized: () => Promise<boolean>;
@@ -11,6 +14,12 @@ interface API {
   toggleFullScreen: () => void;
   isFullScreen: () => Promise<boolean>;
   onWindowFullScreenState: (callback: (fullscreen: boolean) => void) => () => void;
+  beginLyricWindowControls: (showButtons: boolean) => number;
+  setLyricWindowControls: (
+    scopeId: number,
+    action: 'update' | 'leave',
+    showButtons: boolean
+  ) => void;
   close: () => void;
   quitApp: () => void;
   dragStart: (data: any) => void;
