@@ -3,7 +3,6 @@ import crypto from 'crypto';
 import { app, BrowserWindow, ipcMain, nativeImage, Notification, shell } from 'electron';
 import Store from 'electron-store';
 import { fileTypeFromFile } from 'file-type';
-import { writeFlacTags } from 'flac-tagger';
 import * as fs from 'fs';
 import * as mm from 'music-metadata';
 import * as os from 'os';
@@ -20,12 +19,12 @@ import { parsePluginMediaUrl } from '../../shared/musicSourcePlugin';
 import { getStore } from './config';
 import {
   buildDownloadTags,
+  compressOversizedCover,
+  detectAudioExtensionFromMetadata,
   getDownloadArtistNames,
   readEmbeddedLyrics,
-  toFlacTags,
-  toTagPatch
+  writeDownloadTags
 } from './downloadMetadata';
-import { writeMp3Tags } from './id3Writer';
 
 // ─── Helpers ─────────────────────────────────────────────────────────
 
@@ -647,23 +646,11 @@ class DownloadManager {
       } else {
         const metadata = await mm.parseFile(task.tempFilePath);
         if (metadata && metadata.format) {
-          const container = metadata.format.container || '';
-          const codec = metadata.format.codec || '';
-
-          const formatMap: Record<string, string[]> = {
-            mp3: ['MPEG', 'MP3', 'mp3'],
-            aac: ['AAC'],
-            flac: ['FLAC'],
-            ogg: ['Ogg', 'Vorbis'],
-            wav: ['WAV', 'PCM'],
-            m4a: ['M4A', 'MP4']
-          };
-
-          const format = Object.entries(formatMap).find(([_, keywords]) =>
-            keywords.some((keyword) => container.includes(keyword) || codec.includes(keyword))
+          fileExtension = detectAudioExtensionFromMetadata(
+            metadata.format.container,
+            metadata.format.codec,
+            task.type
           );
-
-          fileExtension = format ? `.${format[0]}` : `.${task.type || 'mp3'}`;
         } else {
           fileExtension = `.${task.type || 'mp3'}`;
         }
@@ -703,10 +690,11 @@ class DownloadManager {
     try {
       const picUrl = task.songInfo?.picUrl || task.songInfo?.al?.picUrl;
       if (picUrl && picUrl !== '/images/default_cover.png') {
+        let rawCoverBuffer: Buffer | null = null;
         if (picUrl.startsWith('data:')) {
           const base64Match = picUrl.match(/^data:[^;]+;base64,(.+)$/);
           if (base64Match) {
-            coverImageBuffer = Buffer.from(base64Match[1], 'base64');
+            rawCoverBuffer = Buffer.from(base64Match[1], 'base64');
           }
         } else {
           const coverResponse = await axios({
@@ -715,36 +703,11 @@ class DownloadManager {
             responseType: 'arraybuffer',
             timeout: 10000
           });
+          rawCoverBuffer = Buffer.from(coverResponse.data);
+        }
 
-          const originalCoverBuffer = Buffer.from(coverResponse.data);
-          const TWO_MB = 2 * 1024 * 1024;
-
-          if (originalCoverBuffer.length > TWO_MB) {
-            try {
-              const image = nativeImage.createFromBuffer(originalCoverBuffer);
-              const size = image.getSize();
-              const maxSize = 1600;
-              let newWidth = size.width;
-              let newHeight = size.height;
-
-              if (size.width > maxSize || size.height > maxSize) {
-                const ratio = Math.min(maxSize / size.width, maxSize / size.height);
-                newWidth = Math.round(size.width * ratio);
-                newHeight = Math.round(size.height * ratio);
-              }
-
-              const resizedImage = image.resize({
-                width: newWidth,
-                height: newHeight,
-                quality: 'good'
-              });
-              coverImageBuffer = resizedImage.toJPEG(80);
-            } catch {
-              coverImageBuffer = originalCoverBuffer;
-            }
-          } else {
-            coverImageBuffer = originalCoverBuffer;
-          }
+        if (rawCoverBuffer && rawCoverBuffer.length > 0) {
+          coverImageBuffer = compressOversizedCover(rawCoverBuffer, nativeImage);
         }
       }
     } catch (coverError) {
@@ -769,15 +732,7 @@ class DownloadManager {
     );
 
     try {
-      if (fileFormat === '.mp3') {
-        // ID3v2.3 + ID3v1：酷狗等播放器读不了 ID3v2.4（#793）
-        await writeMp3Tags(task.tempFilePath, tags);
-      } else if (fileFormat === '.flac') {
-        await writeFlacTags(toFlacTags(tags), task.tempFilePath);
-      } else {
-        // M4A / Ogg / Opus 等其余容器：此前完全不写标签，导入其他播放器后只剩文件名
-        await mm.updateFile(task.tempFilePath, toTagPatch(tags));
-      }
+      await writeDownloadTags(task.tempFilePath, fileFormat, tags);
     } catch (err) {
       console.error(`Error writing ${fileFormat} tags:`, err);
     }
